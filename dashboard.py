@@ -24,7 +24,9 @@ from employee_window import AddEmployeeWindow
 from locations_window import LocationsWindow
 from incoming_window import IncomingWindow
 from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
-                               QLabel, QPushButton, QToolButton, QFrame, QSizePolicy, QSpacerItem, QGraphicsDropShadowEffect, QMenu)
+                               QLabel, QPushButton, QToolButton, QFrame, QSizePolicy, QSpacerItem, 
+                               QGraphicsDropShadowEffect, QMenu,
+                               QDialog, QMessageBox)
 from PySide6.QtCore import Qt, QSize
 from PySide6.QtGui import QIcon, QFont, QPixmap, QPainter, QBrush, QColor, QAction
 
@@ -212,7 +214,7 @@ class OwnerDashboard(QMainWindow):
                 actions = [
                     ("Қоймалар мен Дүкендер", "store.png", self.open_locations_window),
                     ("Қызметкерлер", "users.png", self.open_employee_window),
-                    ("Сақтық көшірме жасау", "backup.png", None)
+                    ("Сақтық көшірме жасау", "backup.png", self.open_settings)
                 ]
                 for t, icon, f in actions:
                     act = QAction(t, self)
@@ -456,8 +458,16 @@ class OwnerDashboard(QMainWindow):
         window.exec()
         
     def open_cash_register(self):
-        window = CashRegisterWindow(self.db, self)
-        window.exec()
+        from cash_desk_selection import SelectCashDeskDialog
+        desk_dialog = SelectCashDeskDialog(self.db, self)
+        
+        if desk_dialog.exec() == QDialog.Accepted:
+            shop_name = desk_dialog.selected_desk_name
+            shop_id = desk_dialog.selected_desk_id
+            
+            from cash_register_window import CashRegisterWindow
+            self.cash_window = CashRegisterWindow(self.db, shop_name, shop_id, self)
+            self.cash_window.show() 
         
     def open_warehouse_state(self):
         window = WarehouseStateWindow(self.db, self)
@@ -505,3 +515,8 @@ class OwnerDashboard(QMainWindow):
     def open_locations_window(self):
         window = LocationsWindow(self.db, self)
         window.exec()
+        
+    def open_settings(self):
+        from settings_window import SettingsWindow
+        dialog = SettingsWindow(self.db, self)
+        dialog.exec()

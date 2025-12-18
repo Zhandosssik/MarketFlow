@@ -2,6 +2,8 @@ import psycopg2
 from psycopg2 import sql
 import time
 from datetime import datetime
+import subprocess
+import os
 
 DB_CONFIG = {
     "dbname": "zhandos",    
@@ -14,6 +16,13 @@ DB_CONFIG = {
 class Database:
     def __init__(self):
         self.conn = None
+        self.db_params = {
+            'dbname': 'zhandos', # Дерекқорыңның нақты аты
+            'user': 'postgres',        # PostgreSQL логині
+            'password': '1212', # Нақты пароліңізді жазыңыз
+            'host': 'localhost',
+            'port': '5432'
+        }
         try:
             self.conn = psycopg2.connect(**DB_CONFIG)
             self.conn.autocommit = True
@@ -22,6 +31,14 @@ class Database:
             print("ДҚ-ға сәтті қосылды!")
         except Exception as e:
             print(f"ҚОСЫЛУ ҚАТЕСІ: {repr(e)}")
+            
+    def connect_db(self):
+        try:
+            # ТҮЗЕТІЛДІ: Енді параметрлерді db_params-тан алады
+            return psycopg2.connect(**self.db_params)
+        except Exception as e:
+            print(f"Дерекқорға қосылу қатесі: {e}")
+            return None
 
     def create_all_tables(self):
         with self.conn.cursor() as cursor:
@@ -249,15 +266,16 @@ class Database:
             cursor = self.conn.cursor()
             
             cursor.execute("DELETE FROM business_info")
+            
             cursor.execute("""
-                INSERT INTO business_info (name, niche, owner_email, outlet_count, warehouse_count)
+                INSERT INTO business_info (business_name, niche, email, outlets_count, warehouses_count)
                 VALUES (%s, %s, %s, %s, %s)
             """, (name, niche, email, outlets, warehouses))
             
             cursor.execute("""
-                INSERT INTO employees (name, phone, role, password, shop_id)
-                VALUES (%s, %s, %s, %s, %s)
-            """, (admin_name, "AdminPhone", "Admin", admin_pass, 1)) 
+                INSERT INTO employees (first_name, last_name, position, username, password, is_active)
+                VALUES (%s, %s, %s, %s, %s, TRUE)
+            """, ("Басты", "Админ", "Администратор", admin_name, admin_pass)) 
 
             self.conn.commit()
             return True
@@ -385,6 +403,20 @@ class Database:
         """, (barcode, location_id))
         return cursor.fetchone()
     
+    def get_product_by_id(self, product_id):
+        """Тауарды оның ID-і бойынша дерекқордан алу"""
+        try:
+            cursor = self.conn.cursor()
+            cursor.execute("""
+                SELECT id, name, article, barcode, qty, price_out, price_in, location_id 
+                FROM inventory 
+                WHERE id = %s
+            """, (product_id,))
+            return cursor.fetchone()
+        except Exception as e:
+            print(f"Тауарды ID бойынша алу қатесі: {e}")
+            return None
+    
     def search_product_for_sale(self, text, location_id):
         with self.conn.cursor() as cursor:
             text = f"%{text}%"
@@ -412,16 +444,20 @@ class Database:
             sale_id = cursor.fetchone()[0]
             
             for item in cart_items:
+            # ТҮЗЕТІЛДІ: item['sum'] орнына (item['qty'] * item['price']) қолданамыз
+                item_total = float(item['qty']) * float(item['price'])
+                
                 cursor.execute("""
                     INSERT INTO sale_items (sale_id, product_name, barcode, qty, price, total)
                     VALUES (%s, %s, %s, %s, %s, %s)
-                """, (sale_id, item['name'], item['barcode'], item['qty'], item['price'], item['sum']))
+                """, (sale_id, item['name'], item['barcode'], item['qty'], item['price'], item_total))
                 
+                # Қоймадан тауарды шегеру (location_id қолдану маңызды)
                 cursor.execute("""
                     UPDATE inventory 
                     SET qty = qty - %s 
-                    WHERE barcode = %s AND location_id = 1
-                """, (item['qty'], item['barcode']))
+                    WHERE barcode = %s AND location_id = %s
+                """, (item['qty'], item['barcode'], location_id))
                 
                 if cursor.rowcount == 0:
                     print(f"⚠️ НАЗАР АУДАРЫҢЫЗ: Тауар {item['barcode']} №1 қоймада табылмады, саны өзгермеді!")
@@ -948,105 +984,71 @@ class Database:
         
     def get_period_stats(self, start_date, end_date):
         stats = {
-            'sales_count': 0, 
-            'revenue': 0.0, 
-            'profit': 0.0, 
-            'avg_check': 0.0,
-            
-            'ret_count': 0, 
-            'ret_sum': 0.0, 
-            'ret_qty': 0.0,
-            
-            'expenses_sum': 0.0,
-            
-            'inc_qty': 0,
-            'inc_sum': 0.0,
-
-            'income_sum': 0.0, 
-            'profit_sum': 0.0,
-            'net_profit': 0.0,
-            'sale_qty': 0.0,
-            'sale_sum': 0.0 
+            'sales_count': 0, 'revenue': 0.0, 'income_sum': 0.0,
+            'profit': 0.0, 'profit_sum': 0.0, 'avg_check': 0.0,
+            'ret_sum': 0.0, 'ret_qty': 0.0, 'sale_qty': 0.0,
+            'expenses_sum': 0.0, 'inc_qty': 0.0, 'inc_sum': 0.0,
+            'sale_sum': 0.0, 'net_profit': 0.0
         }
 
         try:
             cursor = self.conn.cursor()
 
-            query_sales = """
-                SELECT 
-                    COUNT(DISTINCT s.id),
-                    COALESCE(SUM(s.total_sum), 0),
-                    COALESCE(SUM( (si.price - COALESCE(inv.price_in, 0)) * si.qty ), 0),
-                    COALESCE(SUM(si.qty), 0)
-                FROM sales s
-                JOIN sale_items si ON s.id = si.sale_id
-                LEFT JOIN inventory inv ON si.barcode = inv.barcode AND inv.location_id = 1
+            # 1. ЖАЛПЫ САТЫЛЫМДАР (Қайтарусыз)
+            cursor.execute("""
+                SELECT COUNT(DISTINCT id), COALESCE(SUM(total_sum), 0)
+                FROM sales WHERE date_created::date BETWEEN %s AND %s AND total_sum > 0
+            """, (start_date, end_date))
+            res = cursor.fetchone()
+            stats['sales_count'] = res[0] or 0
+            stats['sale_sum'] = float(res[1] or 0)
+
+            # 2. ҚАЙТАРУЛАР (ABS арқылы оң сан қылып аламыз)
+            cursor.execute("""
+                SELECT ABS(COALESCE(SUM(total_sum), 0))
+                FROM sales WHERE date_created::date BETWEEN %s AND %s AND total_sum < 0
+            """, (start_date, end_date))
+            stats['ret_sum'] = float(cursor.fetchone()[0] or 0)
+
+            # 3. НАҚТЫ ПАЙДА (Сатылған тауардың үстеме ақысы)
+            cursor.execute("""
+                SELECT SUM((si.price - COALESCE(inv.price_in, 0)) * si.qty)
+                FROM sale_items si
+                JOIN sales s ON si.sale_id = s.id
+                LEFT JOIN inventory inv ON si.barcode = inv.barcode AND inv.location_id = s.location_id
                 WHERE s.date_created::date BETWEEN %s AND %s
-                AND s.total_sum > 0
-            """
-            cursor.execute(query_sales, (start_date, end_date))
-            res_sales = cursor.fetchone()
-            
-            if res_sales:
-                stats['sales_count'] = res_sales[0] or 0
-                stats['revenue'] = float(res_sales[1] or 0)
-                stats['profit'] = float(res_sales[2] or 0)
-                stats['sale_qty'] = float(res_sales[3] or 0)
-                
-                stats['income_sum'] = stats['revenue']
-                stats['sale_sum'] = stats['revenue'] 
-                stats['profit_sum'] = stats['profit']
+            """, (start_date, end_date))
+            stats['profit_sum'] = float(cursor.fetchone()[0] or 0)
 
-            query_returns = """
-                SELECT 
-                    COUNT(DISTINCT s.id),
-                    ABS(COALESCE(SUM(s.total_sum), 0)),
-                    COALESCE(SUM(si.qty), 0)
-                FROM sales s
-                JOIN sale_items si ON s.id = si.sale_id
-                WHERE s.date_created::date BETWEEN %s AND %s
-                AND s.total_sum < 0
-            """
-            cursor.execute(query_returns, (start_date, end_date))
-            res_ret = cursor.fetchone()
-            if res_ret:
-                stats['ret_count'] = res_ret[0] or 0
-                stats['ret_sum'] = float(res_ret[1] or 0)
-                stats['ret_qty'] = float(res_ret[2] or 0)
-
-            query_expenses = """
-                SELECT COALESCE(SUM(amount), 0) 
-                FROM expenses 
-                WHERE date_added BETWEEN %s AND %s
-            """
-            cursor.execute(query_expenses, (start_date, end_date))
-            res_exp = cursor.fetchone()
-            if res_exp:
-                stats['expenses_sum'] = float(res_exp[0] or 0)
-
-            query_incoming = """
-                SELECT 
-                    COALESCE(SUM(ii.quantity), 0),
-                    COALESCE(SUM(ii.sum_total), 0)
+            # 4. ТАУАР КІРІСІ (Закуп - бұл тек мәлімет үшін, табыстан алынбайды)
+            cursor.execute("""
+                SELECT COALESCE(SUM(quantity), 0), COALESCE(SUM(sum_total), 0)
                 FROM incoming_items ii
                 JOIN incoming_docs d ON ii.doc_id = d.id
                 WHERE d.doc_date BETWEEN %s AND %s
-            """
-            cursor.execute(query_incoming, (start_date, end_date))
+            """, (start_date, end_date))
             res_inc = cursor.fetchone()
-            if res_inc:
-                stats['inc_qty'] = float(res_inc[0] or 0)
-                stats['inc_sum'] = float(res_inc[1] or 0)
+            stats['inc_qty'] = float(res_inc[0] or 0)
+            stats['inc_sum'] = float(res_inc[1] or 0) # Бұл ақша табыстан шегерілмейді!
+
+            # 5. ШЫҒЫНДАР (Кассадан алынған ақша, т.б.)
+            cursor.execute("SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE date_added BETWEEN %s AND %s", (start_date, end_date))
+            stats['expenses_sum'] = float(cursor.fetchone()[0] or 0)
+
+            # 6. ҚОРЫТЫНДЫ (Есептеу формуласы)
+            # ТҮЗЕТІЛДІ: Табыс тек "Сату - Қайтару"
+            stats['income_sum'] = stats['sale_sum'] - stats['ret_sum'] 
+            
+            # Таза пайда: Саудадан түскен пайда - Шығындар
+            stats['net_profit'] = stats['profit_sum'] - stats['expenses_sum']
 
             if stats['sales_count'] > 0:
-                stats['avg_check'] = stats['revenue'] / stats['sales_count']
-            
-            stats['net_profit'] = stats['profit'] - stats['expenses_sum']
+                stats['avg_check'] = stats['income_sum'] / stats['sales_count']
 
             return stats
 
         except Exception as e:
-            print(f"Талдау қатесі: {e}")
+            print(f"Статистика алу қатесі: {e}")
             return stats
 
     def get_supplier_history(self, supplier_name):
@@ -1064,3 +1066,34 @@ class Database:
         except Exception as e:
             print(f"Жеткізуші тарихын алу қатесі: {e}")
             return []
+        
+    def create_backup(self, save_path):
+        """Дерекқордың сақтық көшірмесін жасау"""
+        try:
+            # PostgreSQL-ге кіру үшін парольді уақытша ортаға (environment) орнатамыз
+            os.environ['PGPASSWORD'] = self.db_params['password']
+            
+            
+            dump_cmd = [
+                'pg_dump',
+                '-h', self.db_params['host'],
+                '-U', self.db_params['user'],
+                '-p', str(self.db_params['port']),
+                '-d', self.db_params['dbname'],
+                '-f', save_path
+            ]
+            
+            # Команданы орындау
+            result = subprocess.run(dump_cmd, capture_output=True, text=True)
+            
+            if result.returncode == 0:
+                return True, "Көшірме сәтті жасалды!"
+            else:
+                return False, f"Қате: {result.stderr}"
+                
+        except Exception as e:
+            return False, str(e)
+        finally:
+            # Қауіпсіздік үшін парольді ортадан өшіреміз
+            if 'PGPASSWORD' in os.environ:
+                del os.environ['PGPASSWORD']    

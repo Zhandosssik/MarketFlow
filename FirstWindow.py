@@ -212,27 +212,28 @@ class WelcomeWindow(QMainWindow):
         main_layout.addStretch(2) 
 
     def process_login(self, role):
-        print(f"Кіру әрекеті: {role}")
-        
         login_dialog = LoginDialog(self.db, role, self)
         
-        if login_dialog.exec() == 1:
-            from cash_desk_selection import SelectCashDeskDialog
-            
-            desk_dialog = SelectCashDeskDialog(self.db, self)
-            
-            if desk_dialog.exec() == 1:
-                shop_name = desk_dialog.selected_desk_name
-                shop_id = desk_dialog.selected_desk_id
+        if login_dialog.exec() == QDialog.Accepted:
+            if role == "owner":
+                from dashboard import OwnerDashboard
+                self.dashboard_window = OwnerDashboard("Бас кеңсе", 0) 
+                self.dashboard_window.show()
+                self.close()
+            else:
+                from cash_desk_selection import SelectCashDeskDialog
+                desk_dialog = SelectCashDeskDialog(self.db, self)
                 
-                if role == "owner":
-                    self.dashboard_window = OwnerDashboard(shop_name, shop_id) 
-                    self.dashboard_window.show()
-                else:
+                if desk_dialog.exec() == QDialog.Accepted:
+                    shop_name = desk_dialog.selected_desk_name
+                    shop_id = desk_dialog.selected_desk_id
+                    
+                    from cash_register_window import CashRegisterWindow
                     self.cash_window = CashRegisterWindow(self.db, shop_name, shop_id) 
                     self.cash_window.show()
-                
-                self.close()
+                    self.close()
+                else:
+                    QMessageBox.warning(self, "Ескерту", "Жұмысты бастау үшін касса таңдау керек!")
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
