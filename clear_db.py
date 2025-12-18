@@ -1,35 +1,62 @@
-import psycopg2
+from database import Database
 
-# Твои настройки подключения
-DB_CONFIG = {
-    "dbname": "zhandos",    
-    "user": "postgres",      
-    "password": "1212", 
-    "host": "localhost",
-    "port": "5432"
-}
-
-try:
-    print("Подключение к базе данных...")
-    conn = psycopg2.connect(**DB_CONFIG)
-    conn.autocommit = True # Чтобы изменения применились сразу
+def clear_data_only():
+    print("⚠️  НАЗАР АУДАРЫҢЫЗ! Бұл операция барлық деректерді тазартады, бірақ кестелер қалады!")
+    confirm = input("Жалғастыру үшін 'YES' деп жазып, Enter басыңыз: ")
     
-    with conn.cursor() as cursor:
-        print("Очистка таблиц...")
-        
-        # TRUNCATE удаляет все строки намного быстрее, чем DELETE.
-        # RESTART IDENTITY сбрасывает счетчики ID обратно к 1.
-        # CASCADE нужен, чтобы удалить связанные данные (товары привязаны к документам).
-        
-        cursor.execute("TRUNCATE TABLE incoming_docs RESTART IDENTITY CASCADE;")
-        
-        # Таблица incoming_items очистится автоматически из-за CASCADE, 
-        # но для надежности и сброса её ID можно добавить и её:
-        cursor.execute("TRUNCATE TABLE incoming_items RESTART IDENTITY CASCADE;")
-        
-        print("Успешно! Все таблицы очищены, ID сброшены.")
+    if confirm != "YES":
+        print("Операция тоқтатылды.")
+        return
 
-    conn.close()
+    db = Database()
+    cursor = db.conn.cursor()
 
-except Exception as e:
-    print(f"Ошибка при очистке: {e}")
+    # Тазартылатын кестелер тізімі
+    tables = [
+        "sale_items",
+        "sales",
+        "incoming_items",
+        "incoming_docs",
+        "expenses",
+        "banned_goods",
+        "supplier_returns",
+        "promotion_products",
+        "promotions",
+        "discounts",
+        "financial_docs",
+        "inventory",
+        "employees",
+        "locations",
+        "business_info",
+        "manufacturers",
+        "currency_rates"
+    ]
+
+    try:
+        print("\n--- Деректерді тазарту басталды ---")
+        
+        for table in tables:
+            # TRUNCATE - кестені тазартады
+            # RESTART IDENTITY - ID санауышты 1-ден қайта бастайды
+            # CASCADE - байланысқан деректерді де тазартады
+            sql = f"TRUNCATE TABLE {table} RESTART IDENTITY CASCADE;"
+            cursor.execute(sql)
+            print(f"🧹 Тазартылды: {table}")
+
+        db.conn.commit()
+        print("\n✅ СӘТТІ! Барлық деректер өшірілді, кестелер орнында.")
+
+        # Қажет болса, әдепкі валюталарды қайта қосуға болады
+        # db._init_currencies(cursor)
+        # db.conn.commit()
+        # print("💵 Әдепкі валюталар қайта енгізілді.")
+
+    except Exception as e:
+        db.conn.rollback()
+        print(f"\n❌ Қате орын алды: {e}")
+    finally:
+        cursor.close()
+        db.conn.close()
+
+if __name__ == "__main__":
+    clear_data_only()

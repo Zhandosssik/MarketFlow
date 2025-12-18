@@ -242,23 +242,28 @@ class Database:
             print(f"Баптауларды тексеру қатесі: {e}")
             return False
 
-    def save_business_info(self, name, niche, email, outlets, warehouses):
+
+    def save_business_info(self, name, niche, email, outlets, warehouses, admin_name, admin_pass):
+        """Бизнес ақпаратын ЖӘНЕ алғашқы Админді сақтау"""
         try:
             cursor = self.conn.cursor()
+            
+            cursor.execute("DELETE FROM business_info")
             cursor.execute("""
-                INSERT INTO business_info (business_name, niche, email, outlets_count, warehouses_count)
+                INSERT INTO business_info (name, niche, owner_email, outlet_count, warehouse_count)
                 VALUES (%s, %s, %s, %s, %s)
             """, (name, niche, email, outlets, warehouses))
             
-            for i in range(outlets):
-                cursor.execute("INSERT INTO locations (name, type) VALUES (%s, 'shop')", (f"Дүкен №{i+1}",))
-            
-            for i in range(warehouses):
-                cursor.execute("INSERT INTO locations (name, type) VALUES (%s, 'warehouse')", (f"Қойма №{i+1}",))
+            cursor.execute("""
+                INSERT INTO employees (name, phone, role, password, shop_id)
+                VALUES (%s, %s, %s, %s, %s)
+            """, (admin_name, "AdminPhone", "Admin", admin_pass, 1)) 
+
+            self.conn.commit()
             return True
         except Exception as e:
             self.conn.rollback()
-            print(f"Баптау қатесі: {e}")
+            print(f"Баптауларды сақтау қатесі: {e}")
             return False
 
     def get_locations(self):
